@@ -1,0 +1,362 @@
+{
+    "openapi": "3.0.0",
+    "info": {
+        "title": "Idempotency Keys Demo API",
+        "description": "Stops double payments.\n\n`POST /api/unsafe/payments` has **no protection**: every retry creates a new charge. `POST /api/payments` requires an `Idempotency-Key` header: the same key is charged **once**, and every retry gets the saved response back. Errors use RFC 9457 Problem Details.",
+        "version": "1.0.0"
+    },
+    "paths": {
+        "/api/unsafe/payments": {
+            "post": {
+                "tags": [
+                    "Payments"
+                ],
+                "summary": "❌ BEFORE: create a payment with NO protection",
+                "description": "Every call charges the customer again. Press \"Execute\" twice and check `GET /api/payments`: two charges.",
+                "operationId": "createPaymentUnsafe",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PaymentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Payment created (a NEW charge every time)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaymentCreated"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ValidationError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/payments": {
+            "get": {
+                "tags": [
+                    "Payments"
+                ],
+                "summary": "List payments and the total charged",
+                "operationId": "listPayments",
+                "responses": {
+                    "200": {
+                        "description": "All payments, newest first",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "total_payments": {
+                                            "type": "integer",
+                                            "example": 1
+                                        },
+                                        "total_charged_cents": {
+                                            "type": "integer",
+                                            "example": 5000
+                                        },
+                                        "payments": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/Payment"
+                                            }
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Payments"
+                ],
+                "summary": "✅ AFTER: create a payment protected by an Idempotency-Key",
+                "description": "Send a unique `Idempotency-Key` (e.g. a UUID) per payment. Repeat the SAME key to see the replay:\r\n\r\n- first call → `201`, payment created\r\n- same key again → `201` with `Idempotent-Replayed: true` and the SAME payment (no new charge)\r\n- same key while the first call is still running → `409` + `Retry-After`\r\n- same key with a different body → `422`",
+                "operationId": "createPayment",
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "description": "Unique key for this payment (max 255 chars). Kept for 24 hours.",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "maxLength": 255
+                        },
+                        "example": "3f1c9a52-7d2e-4b8a-9c41-0e6b5f2d8a17"
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PaymentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Payment created, or the SAVED response replayed for a repeated key",
+                        "headers": {
+                            "Idempotency-Key": {
+                                "description": "The key that was used",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "Idempotent-Replayed": {
+                                "description": "`true` when this is a saved response (no new charge)",
+                                "schema": {
+                                    "type": "string",
+                                    "example": "true"
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaymentCreated"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Idempotency-Key header missing or too long",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "example": {
+                                    "type": "about:blank",
+                                    "title": "Missing Idempotency-Key header.",
+                                    "status": 400,
+                                    "detail": "Send a unique value (for example a UUID) in the Idempotency-Key header."
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "A request with the same key is still being processed",
+                        "headers": {
+                            "Retry-After": {
+                                "description": "Seconds to wait before retrying",
+                                "schema": {
+                                    "type": "integer",
+                                    "example": 1
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "example": {
+                                    "type": "about:blank",
+                                    "title": "A request with this Idempotency-Key is already being processed.",
+                                    "status": 409,
+                                    "detail": "Retry after a moment to receive the original result."
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Key reused with a different request body, or validation error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProblemDetails"
+                                },
+                                "example": {
+                                    "type": "about:blank",
+                                    "title": "Idempotency key reused with a different request.",
+                                    "status": 422,
+                                    "detail": "Each new operation must use a new Idempotency-Key."
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/demo/reset": {
+            "delete": {
+                "tags": [
+                    "Demo"
+                ],
+                "summary": "Delete all payments and idempotency keys",
+                "description": "Demo helper: wipe all payments and keys so the demo can start fresh.",
+                "operationId": "resetDemo",
+                "responses": {
+                    "200": {
+                        "description": "Demo data cleared",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "example": "Demo data cleared."
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "PaymentRequest": {
+                "required": [
+                    "customer_email",
+                    "amount"
+                ],
+                "properties": {
+                    "customer_email": {
+                        "type": "string",
+                        "format": "email",
+                        "example": "ali@example.com"
+                    },
+                    "amount": {
+                        "description": "Amount in cents (5000 = $50.00)",
+                        "type": "integer",
+                        "example": 5000,
+                        "minimum": 1
+                    },
+                    "currency": {
+                        "type": "string",
+                        "example": "USD",
+                        "maxLength": 3,
+                        "minLength": 3
+                    }
+                },
+                "type": "object"
+            },
+            "Payment": {
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "example": 1
+                    },
+                    "reference": {
+                        "type": "string",
+                        "example": "PAY-8F3K2QW1ZX"
+                    },
+                    "customer_email": {
+                        "type": "string",
+                        "example": "ali@example.com"
+                    },
+                    "amount": {
+                        "type": "integer",
+                        "example": 5000
+                    },
+                    "currency": {
+                        "type": "string",
+                        "example": "USD"
+                    },
+                    "status": {
+                        "type": "string",
+                        "example": "succeeded"
+                    },
+                    "protected_by": {
+                        "type": "string",
+                        "example": "idempotency",
+                        "nullable": true
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    }
+                },
+                "type": "object"
+            },
+            "PaymentCreated": {
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "example": "Payment succeeded."
+                    },
+                    "payment": {
+                        "$ref": "#/components/schemas/Payment"
+                    }
+                },
+                "type": "object"
+            },
+            "ProblemDetails": {
+                "description": "RFC 9457 Problem Details",
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "example": "about:blank"
+                    },
+                    "title": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "integer"
+                    },
+                    "detail": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "ValidationError": {
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "example": "The customer email field must be a valid email address."
+                    },
+                    "errors": {
+                        "type": "object",
+                        "example": {
+                            "customer_email": [
+                                "The customer email field must be a valid email address."
+                            ]
+                        }
+                    }
+                },
+                "type": "object"
+            }
+        }
+    },
+    "tags": [
+        {
+            "name": "Payments",
+            "description": "Unsafe vs idempotent payment creation"
+        },
+        {
+            "name": "Demo",
+            "description": "Helpers for the live demo"
+        }
+    ]
+}
